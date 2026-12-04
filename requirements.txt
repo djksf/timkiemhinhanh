@@ -1,4 +1,5 @@
-streamlit
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
 easyocr
 opencv-python-headless
 underthesea
