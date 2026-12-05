@@ -1,13 +1,29 @@
 import json
 import sys
+import unicodedata
+
 import requests
 
 HEADERS = {
     "User-Agent": "StudentProjectWikiSearch/1.0 (contact: student@example.com)"
 }
 
+_session = requests.Session()
+_session.headers.update(HEADERS)
+
+
+def _bo_dau(s: str) -> str:
+    s = s.lower().replace("đ", "d")
+    s = unicodedata.normalize("NFD", s)
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+_loi_mang: list[str] = []   # lỗi của lần search hiện tại
+_so_lan_ok = 0              # số request thành công
+
 
 def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
+    global _so_lan_ok
     url = f"https://{ngon_ngu}.wikipedia.org/w/api.php"
     params = {
         "action": "query",
@@ -17,10 +33,14 @@ def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
         "format": "json",
         "utf8": 1,
     }
-
-    response = requests.get(url, params=params, headers=HEADERS, timeout=10)
-    response.raise_for_status()
-    data = response.json()
+    try:
+        response = _session.get(url, params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        _so_lan_ok += 1
+    except (requests.RequestException, ValueError) as e:
+        _loi_mang.append(f"{ngon_ngu}.wikipedia [{truy_van}]: {type(e).__name__}: {e}")
+        return []
 
     danh_sach = []
     for item in data.get("query", {}).get("search", []):
@@ -38,61 +58,106 @@ def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
     return danh_sach
 
 
-def _tim_vi_truoc_en_sau(truy_van: str, so_ket_qua: int = 3) -> list:
-    """Thử vi.wikipedia trước; nếu rỗng thì sang en.wikipedia."""
-    ket_qua = _goi_api_wiki(truy_van, "vi", so_ket_qua)
-    if not ket_qua:
-        ket_qua = _goi_api_wiki(truy_van, "en", so_ket_qua)
+def _tim_vi_truoc_en_sau(truy_van: str, limit: int) -> list:
+    ket_qua = _goi_api_wiki(truy_van, "vi", limit)
+    if len(ket_qua) < limit:
+        ket_qua += _goi_api_wiki(truy_van, "en", limit - len(ket_qua))
     return ket_qua
 
 
-def _gop_khong_trung(danh_sach_goc: list, danh_sach_moi: list, gioi_han: int) -> list:
-    """Bổ sung kết quả mới mà không bị trùng URL đã có."""
-    da_co = {item["url"] for item in danh_sach_goc}
-    for item in danh_sach_moi:
-        if len(danh_sach_goc) >= gioi_han:
-            break
-        if item["url"] not in da_co:
-            danh_sach_goc.append(item)
-            da_co.add(item["url"])
-    return danh_sach_goc
+def _dang_cum(kw: str) -> str:
+    """Từ khóa nhiều từ (vd 'cắt tóc') đặt trong ngoặc kép để Wikipedia khớp nguyên cụm."""
+    return f'"{kw}"' if " " in kw else kw
+
+
+def _tao_cac_truy_van(kws: list[str]) -> list[str]:
+    """Từ cụ thể -> tổng quát: đủ từ khóa, rồi bớt dần, rồi từng từ khóa riêng lẻ."""
+    ds = []
+
+    def them(q):
+        if q and q not in ds:
+            ds.append(q)
+
+    them(" ".join(_dang_cum(k) for k in kws))
+    for n in (3, 2):
+        if len(kws) > n:
+            them(" ".join(_dang_cum(k) for k in kws[:n]))
+    for k in kws[:3]:
+        them(_dang_cum(k))
+    # dự phòng: bỏ ngoặc kép (ngoặc kép làm Wikipedia khớp quá chặt)
+    them(" ".join(kws))
+    for k in kws[:3]:
+        them(k)
+    return ds
+
+
+def _do_lien_quan(item: dict, kws: list[str]) -> float:
+    """Chấm điểm: từ khóa xuất hiện trong tiêu đề (x3) hoặc đoạn trích (x1), không phân biệt dấu."""
+    tieu_de = _bo_dau(item["title"])
+    doan = _bo_dau(item["snippet"])
+    diem = 0.0
+    for k in kws:
+        kk = _bo_dau(k)
+        parts = kk.split()
+        if kk in tieu_de:
+            diem += 3
+        elif kk in doan:
+            diem += 1
+        else:
+            # khớp một phần với cụm nhiều từ
+            diem += 0.5 * sum(1 for p in parts if len(p) > 2 and p in tieu_de)
+    return diem
 
 
 def search(keywords, so_ket_qua: int = 3) -> list:
     """
-    Chiến lược truy vấn 2 tầng:
-    1. Thử truy vấn đầy đủ (vi.wikipedia trước, rỗng thì sang en.wikipedia).
-    2. Nếu chưa đủ 3 kết quả và có nhiều hơn 2 từ khóa -> thử lại với 2 từ đầu tiên để bù cho đủ.
-    - Trả về [] khi rỗng hoặc gặp lỗi.
+    Tìm Wikipedia (vi trước, en sau) bằng nhiều biến thể truy vấn,
+    gộp kết quả, loại trùng, rồi xếp theo độ liên quan với từ khóa.
+    Trả về [] khi rỗng hoặc lỗi.
     """
     if not keywords:
         return []
-
     if isinstance(keywords, str):
-        danh_sach_kw = [keywords.strip()] if keywords.strip() else []
+        kws = [keywords.strip()] if keywords.strip() else []
     elif isinstance(keywords, (list, tuple)):
-        danh_sach_kw = [str(k).strip() for k in keywords if str(k).strip()]
+        kws = [str(k).strip() for k in keywords if str(k).strip()]
     else:
         return []
-
-    if not danh_sach_kw:
+    if not kws:
         return []
 
-    try:
-        # Bước 1: Thử truy vấn đầy đủ trước
-        truy_van_day_du = " ".join(danh_sach_kw)
-        ket_qua = _tim_vi_truoc_en_sau(truy_van_day_du, so_ket_qua=so_ket_qua)
+    global _so_lan_ok
+    _loi_mang.clear()
+    _so_lan_ok = 0
 
-        # Bước 2: Nếu ít hơn 3 kết quả -> thử lại bằng truy vấn ngắn hơn (2 từ đầu)
-        if len(ket_qua) < so_ket_qua and len(danh_sach_kw) > 2:
-            truy_van_ngan = " ".join(danh_sach_kw[:2])
-            ket_qua_bo_sung = _tim_vi_truoc_en_sau(truy_van_ngan, so_ket_qua=so_ket_qua)
-            ket_qua = _gop_khong_trung(ket_qua, ket_qua_bo_sung, so_ket_qua)
+    gop: dict[str, dict] = {}   # url -> item
+    thu_tu: dict[str, int] = {}  # url -> thứ tự gặp đầu tiên
 
-        return ket_qua[:so_ket_qua]
+    for q in _tao_cac_truy_van(kws):
+        for item in _tim_vi_truoc_en_sau(q, so_ket_qua):
+            if item["url"] not in gop:
+                thu_tu[item["url"]] = len(thu_tu)
+                gop[item["url"]] = item
+        # đủ ứng viên liên quan thì dừng sớm để đỡ tốn request
+        lien_quan = [i for i in gop.values() if _do_lien_quan(i, kws) > 0]
+        if len(lien_quan) >= so_ket_qua * 2:
+            break
 
-    except (requests.RequestException, ValueError, KeyError):
+    if not gop:
+        if _loi_mang and _so_lan_ok == 0:
+            # mọi request đều lỗi -> báo lỗi thật, đừng giả vờ "không có kết quả"
+            raise RuntimeError("Không gọi được Wikipedia. " + _loi_mang[0])
         return []
+
+    xep = sorted(
+        gop.values(),
+        key=lambda i: (-_do_lien_quan(i, kws), thu_tu[i["url"]]),
+    )
+    # bỏ kết quả hoàn toàn không liên quan nếu còn đủ kết quả khác
+    co_lien_quan = [i for i in xep if _do_lien_quan(i, kws) > 0]
+    if len(co_lien_quan) >= so_ket_qua:
+        xep = co_lien_quan
+    return xep[:so_ket_qua]
 
 
 if __name__ == "__main__":
@@ -102,7 +167,10 @@ if __name__ == "__main__":
         raw = input("Nhập từ khóa (cách nhau bởi dấu phẩy nếu nhiều từ): ")
         test_kw = [x.strip() for x in raw.split(",") if x.strip()]
 
+    print("Các truy vấn sẽ thử:", _tao_cac_truy_van(test_kw))
     output = search(test_kw, so_ket_qua=3)
+    for e in _loi_mang[:5]:
+        print("LỖI:", e)
     with open("tim_kiem.json", "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
