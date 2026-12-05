@@ -33,6 +33,12 @@ def load_stopwords(filepath: str = "stopwords.txt") -> set[str]:
 
 
 STOPWORDS = load_stopwords()
+MULTIWORD_STOP = [tuple(w.split()) for w in STOPWORDS if " " in w]
+
+# Âm tiết tiếng Việt hợp lệ (đã bỏ dấu): phụ âm đầu + nguyên âm + phụ âm cuối
+SYLLABLE_RE = re.compile(
+    r"^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?[aeiouy]+(ng|nh|ch|c|m|n|p|t)?$"
+)
 
 # Cụm từ mang nghĩa (chỉ dùng để THƯỞNG ĐIỂM / ghép cụm, không còn là điều kiện bắt buộc)
 KNOWN_PHRASES = [
@@ -61,6 +67,7 @@ GENERIC_WORDS = {
 }
 
 VOWELS = set("aeiouy")
+MIN_SCORE = 1.0   # dưới ngưỡng này coi là rác OCR, thà ít từ khóa còn hơn từ khóa sai
 
 OCR_FIXES = [
     ("goi", "gội"), ("niênh", "nên"), ("bảnh", "bánh"), ("nuoc", "nước"),
@@ -102,11 +109,44 @@ def _is_noise(tok: str) -> bool:
 
 def tokenize(text: str) -> list[str]:
     low = normalize_ocr_text(text)
-    toks = re.findall(r"[^\W\d_]+", low, flags=re.UNICODE)
-    return [t for t in toks if t not in STOPWORDS and not _is_noise(t)]
+    raw = re.findall(r"[^\W\d_]+", low, flags=re.UNICODE)
+
+    # bỏ các cụm stopword nhiều từ (vd "quyết thắng", "đại dịch")
+    out, i = [], 0
+    while i < len(raw):
+        for ph in MULTIWORD_STOP:
+            if tuple(raw[i:i + len(ph)]) == ph:
+                i += len(ph)
+                break
+        else:
+            out.append(raw[i])
+            i += 1
+    return [t for t in out if t not in STOPWORDS and not _is_noise(t)]
 
 
-def _score_tokens(tokens: list[str]) -> dict[str, float]:
+def _shape(w: str) -> str:
+    if w.isupper():
+        return "upper"
+    if w.istitle():
+        return "title"
+    if w.islower():
+        return "lower"
+    return "mixed"
+
+
+def _case_shapes(text: str) -> tuple[dict[str, str], str | None]:
+    """Kiểu chữ (HOA/Hoa/thường) của từng từ và kiểu chiếm đa số trong văn bản."""
+    words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", text))
+    shapes: dict[str, str] = {}
+    for w in words:
+        shapes.setdefault(w.lower(), _shape(w))
+    if not words:
+        return shapes, None
+    top, cnt = Counter(_shape(w) for w in words).most_common(1)[0]
+    return shapes, (top if cnt / len(words) >= 0.5 else None)
+
+
+def _score_tokens(tokens, shapes=None, dominant=None) -> dict[str, float]:
     freq = Counter(tokens)
     first_pos = {}
     for i, t in enumerate(tokens):
@@ -124,6 +164,13 @@ def _score_tokens(tokens: list[str]) -> dict[str, float]:
             s -= 1.0                       # từ chung chung ít phân biệt được thực thể
         if any(ord(ch) > 127 for ch in t):
             s += 0.3                       # có dấu -> nhiều khả năng OCR đúng
+        if SYLLABLE_RE.match(strip_accents(t)):
+            s += 1.5                       # giống âm tiết tiếng Việt hợp lệ
+        elif len(t) >= 6 and not any(ord(ch) > 127 for ch in t):
+            s -= 1.0                       # dài, không dấu, không giống từ -> nghi rác OCR
+        # OCR rác thường lệch kiểu chữ so với phần còn lại (vd "Uolovc" giữa chữ IN HOA)
+        if shapes and dominant and shapes.get(t) not in (None, dominant):
+            s -= 3.0
         scores[t] = s
     return scores
 
@@ -146,9 +193,10 @@ def extract_keywords(text: str, max_k: int = 5) -> list[str]:
     used = {w for p in phrases for w in p.split()}
 
     # 2) Các từ đơn còn lại, xếp theo điểm
-    scores = _score_tokens(tokens)
+    shapes, dominant = _case_shapes(text)
+    scores = _score_tokens(tokens, shapes, dominant)
     singles = sorted(
-        (t for t in scores if t not in used),
+        (t for t in scores if t not in used and scores[t] >= MIN_SCORE),
         key=lambda t: (-scores[t], tokens.index(t)),
     )
 
