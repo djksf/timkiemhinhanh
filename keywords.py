@@ -1,156 +1,238 @@
+import csv
 import json
-import sys
+import re
 import unicodedata
+from collections import Counter
+from pathlib import Path
 
-import requests
 
-HEADERS = {
-    "User-Agent": "StudentProjectWikiSearch/1.0 (contact: student@example.com)"
+DEFAULT_STOPWORDS = {
+    "shop", "và", "của", "là", "các", "cho", "với", "tại", "ở", "đến", "để",
+    "từ", "những", "một", "có", "được", "hay", "hoặc", "nhưng", "khi", "về",
+    "theo", "này", "đó", "kia", "chuyên", "nhận", "làm", "loại", "các loại",
+    "quý khách", "kính chào", "hotline", "đt", "dt", "sdt", "sđt", "đc", "dc",
+    "address", "add", "web", "website", "www", "http", "https", "com", "comn",
+    "vn", "the", "best", "for", "all", "your", "in", "on", "to", "a", "an",
+    "and", "or", "of", "by", "call", "ngày", "ngay", "tháng", "năm",
+    "chi nhánh", "nhánh", "đại dịch", "quyết thắng", "tặng", "khai",
+    "tel", "phone", "mobile", "email", "mail", "fb", "facebook", "zalo",
+    "open", "close", "đường", "phường", "quận", "số", "tphcm", "hcm",
 }
 
-_session = requests.Session()
-_session.headers.update(HEADERS)
+
+def load_stopwords(filepath: str = "stopwords.txt") -> set[str]:
+    words = set(DEFAULT_STOPWORDS)
+    path = Path(__file__).resolve().parent / filepath
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                w = line.strip().lower()
+                if w:
+                    words.add(w)
+    return words
 
 
-def _bo_dau(s: str) -> str:
-    s = s.lower().replace("đ", "d")
+STOPWORDS = load_stopwords()
+
+# Cụm từ mang nghĩa (chỉ dùng để THƯỞNG ĐIỂM / ghép cụm, không còn là điều kiện bắt buộc)
+KNOWN_PHRASES = [
+    ("cắt tóc", ["cắt", "tóc"]), ("gội đầu", ["gội"]), ("nha khoa", ["nha", "khoa"]),
+    ("trả góp", ["trả", "góp"]), ("quảng cáo", ["quảng", "cáo"]),
+    ("màu sắc", ["màu", "sắc"]), ("bánh mì", ["bánh", "mì"]),
+    ("bánh kem", ["bánh", "kem"]), ("bún bò", ["bún", "bò"]),
+    ("gà rán", ["gà", "rán"]), ("street food", ["street", "food"]),
+    ("thời trang nam", ["thời", "trang", "nam"]),
+    ("nước trái cây", ["nước", "trái", "cây"]),
+    ("nhà thuốc", ["nhà", "thuốc"]), ("phòng khám", ["phòng", "khám"]),
+    ("thanh tài", ["thanh", "tài"]), ("khang hưng", ["khang", "hưng"]),
+    ("đức vinh", ["đức", "vinh"]), ("cố đô", ["cố", "đô"]),
+    ("sài gòn", ["sài", "gòn"]), ("việt nam", ["việt", "nam"]),
+    ("lạc quan", ["lạc", "quan"]),
+]
+
+# Từ chung chung (ít giá trị khi tìm Wikipedia) -> bị trừ điểm nhẹ
+GENERIC_WORDS = {
+    "cắt", "tóc", "gội", "nha", "khoa", "răng", "trả", "góp", "quảng", "cáo",
+    "màu", "sắc", "bánh", "mì", "kem", "bún", "bò", "gà", "rán", "food",
+    "thời", "trang", "nam", "nữ", "nước", "trái", "cây", "delivery", "cafe",
+    "café", "coffee", "trà", "thuốc", "khám", "express", "shipments", "laser",
+    "smile", "love", "bright", "đẹp", "led", "barber", "color", "new", "hot",
+    "sale", "big", "good", "service", "store", "market", "center", "group",
+}
+
+VOWELS = set("aeiouy")
+
+OCR_FIXES = [
+    ("goi", "gội"), ("niênh", "nên"), ("bảnh", "bánh"), ("nuoc", "nước"),
+    ("sai gon", "sài gòn"), ("sàl", "sài"), ("hue", "huế"), ("cố dô", "cố đô"),
+    ("thờz", "thời"), ("aquinovn", "aquino"), ("delyvery", "delivery"),
+    ("chapayon", "chapayom"), ("chppanon", "chapayom"), ("mauegsac", "màu sắc"),
+    ("duc vinh", "đức vinh"), ("hoang hai", "hoàng hải"),
+    ("khang hung", "khang hưng"), ("bích van", "bích vân"),
+    ("binh dương", "bình dương"), ("thanhtai", "thanh tài"),
+]
+
+
+def strip_accents(s: str) -> str:
+    s = s.replace("đ", "d").replace("Đ", "D")
     s = unicodedata.normalize("NFD", s)
     return "".join(c for c in s if unicodedata.category(c) != "Mn")
 
 
-def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
-    url = f"https://{ngon_ngu}.wikipedia.org/w/api.php"
-    params = {
-        "action": "query",
-        "list": "search",
-        "srsearch": truy_van,
-        "srlimit": limit,
-        "format": "json",
-        "utf8": 1,
-    }
-    try:
-        response = _session.get(url, params=params, timeout=10)
-        response.raise_for_status()
-        data = response.json()
-    except (requests.RequestException, ValueError):
+def normalize_ocr_text(text: str) -> str:
+    s = unicodedata.normalize("NFC", text).lower()
+    # Sửa lỗi OCR theo TỪ NGUYÊN VẸN, tránh thay nhầm giữa chữ (vd "goi" trong "goiy")
+    for old, new in OCR_FIXES:
+        s = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", new, s)
+    return s
+
+
+def _is_noise(tok: str) -> bool:
+    plain = strip_accents(tok)
+    if len(tok) < 2:
+        return True
+    if not (set(plain) & VOWELS):          # không có nguyên âm -> rác OCR
+        return True
+    if len(set(plain)) == 1:               # "aaaa", "llll"
+        return True
+    if len(tok) > 18:                      # dính chữ quá dài
+        return True
+    return False
+
+
+def tokenize(text: str) -> list[str]:
+    low = normalize_ocr_text(text)
+    toks = re.findall(r"[^\W\d_]+", low, flags=re.UNICODE)
+    return [t for t in toks if t not in STOPWORDS and not _is_noise(t)]
+
+
+def _score_tokens(tokens: list[str]) -> dict[str, float]:
+    freq = Counter(tokens)
+    first_pos = {}
+    for i, t in enumerate(tokens):
+        first_pos.setdefault(t, i)
+
+    n = max(len(tokens), 1)
+    scores = {}
+    for t, c in freq.items():
+        s = min(len(t), 8) * 0.5          # từ dài thường mang nghĩa hơn
+        s += (c - 1) * 1.0                 # lặp lại nhiều lần -> quan trọng
+        s += (1 - first_pos[t] / n) * 1.0  # xuất hiện sớm (thường là tên/biển hiệu)
+        if len(t) == 2:
+            s -= 1.5
+        if t in GENERIC_WORDS:
+            s -= 1.0                       # từ chung chung ít phân biệt được thực thể
+        if any(ord(ch) > 127 for ch in t):
+            s += 0.3                       # có dấu -> nhiều khả năng OCR đúng
+        scores[t] = s
+    return scores
+
+
+def extract_keywords(text: str, max_k: int = 5) -> list[str]:
+    if not text or not isinstance(text, str):
         return []
 
-    danh_sach = []
-    for item in data.get("query", {}).get("search", []):
-        page_id = item.get("pageid")
-        doan_trich = (
-            item.get("snippet", "")
-            .replace('<span class="searchmatch">', "")
-            .replace("</span>", "")
-        )
-        danh_sach.append({
-            "title": item.get("title", ""),
-            "snippet": doan_trich,
-            "url": f"https://{ngon_ngu}.wikipedia.org/?curid={page_id}",
-        })
-    return danh_sach
-
-
-def _tim_vi_truoc_en_sau(truy_van: str, limit: int) -> list:
-    ket_qua = _goi_api_wiki(truy_van, "vi", limit)
-    if len(ket_qua) < limit:
-        ket_qua += _goi_api_wiki(truy_van, "en", limit - len(ket_qua))
-    return ket_qua
-
-
-def _dang_cum(kw: str) -> str:
-    """Từ khóa nhiều từ (vd 'cắt tóc') đặt trong ngoặc kép để Wikipedia khớp nguyên cụm."""
-    return f'"{kw}"' if " " in kw else kw
-
-
-def _tao_cac_truy_van(kws: list[str]) -> list[str]:
-    """Từ cụ thể -> tổng quát: đủ từ khóa, rồi bớt dần, rồi từng từ khóa riêng lẻ."""
-    ds = []
-
-    def them(q):
-        if q and q not in ds:
-            ds.append(q)
-
-    them(" ".join(_dang_cum(k) for k in kws))
-    for n in (3, 2):
-        if len(kws) > n:
-            them(" ".join(_dang_cum(k) for k in kws[:n]))
-    for k in kws[:3]:
-        them(_dang_cum(k))
-    return ds
-
-
-def _do_lien_quan(item: dict, kws: list[str]) -> float:
-    """Chấm điểm: từ khóa xuất hiện trong tiêu đề (x3) hoặc đoạn trích (x1), không phân biệt dấu."""
-    tieu_de = _bo_dau(item["title"])
-    doan = _bo_dau(item["snippet"])
-    diem = 0.0
-    for k in kws:
-        kk = _bo_dau(k)
-        parts = kk.split()
-        if kk in tieu_de:
-            diem += 3
-        elif kk in doan:
-            diem += 1
-        else:
-            # khớp một phần với cụm nhiều từ
-            diem += 0.5 * sum(1 for p in parts if len(p) > 2 and p in tieu_de)
-    return diem
-
-
-def search(keywords, so_ket_qua: int = 3) -> list:
-    """
-    Tìm Wikipedia (vi trước, en sau) bằng nhiều biến thể truy vấn,
-    gộp kết quả, loại trùng, rồi xếp theo độ liên quan với từ khóa.
-    Trả về [] khi rỗng hoặc lỗi.
-    """
-    if not keywords:
+    tokens = tokenize(text)
+    if not tokens:
         return []
-    if isinstance(keywords, str):
-        kws = [keywords.strip()] if keywords.strip() else []
-    elif isinstance(keywords, (list, tuple)):
-        kws = [str(k).strip() for k in keywords if str(k).strip()]
-    else:
-        return []
-    if not kws:
-        return []
+    token_set = set(tokens)
 
-    gop: dict[str, dict] = {}   # url -> item
-    thu_tu: dict[str, int] = {}  # url -> thứ tự gặp đầu tiên
+    # 1) Cụm từ đã biết (cụm xuất hiện đủ các phần trong văn bản)
+    phrases = []
+    for phrase, parts in KNOWN_PHRASES:
+        if phrase not in STOPWORDS and all(p in token_set for p in parts):
+            phrases.append(phrase)
 
-    for q in _tao_cac_truy_van(kws):
-        for item in _tim_vi_truoc_en_sau(q, so_ket_qua):
-            if item["url"] not in gop:
-                thu_tu[item["url"]] = len(thu_tu)
-                gop[item["url"]] = item
-        # đủ ứng viên liên quan thì dừng sớm để đỡ tốn request
-        lien_quan = [i for i in gop.values() if _do_lien_quan(i, kws) > 0]
-        if len(lien_quan) >= so_ket_qua * 2:
-            break
+    used = {w for p in phrases for w in p.split()}
 
-    if not gop:
-        return []
-
-    xep = sorted(
-        gop.values(),
-        key=lambda i: (-_do_lien_quan(i, kws), thu_tu[i["url"]]),
+    # 2) Các từ đơn còn lại, xếp theo điểm
+    scores = _score_tokens(tokens)
+    singles = sorted(
+        (t for t in scores if t not in used),
+        key=lambda t: (-scores[t], tokens.index(t)),
     )
-    # bỏ kết quả hoàn toàn không liên quan nếu còn đủ kết quả khác
-    co_lien_quan = [i for i in xep if _do_lien_quan(i, kws) > 0]
-    if len(co_lien_quan) >= so_ket_qua:
-        xep = co_lien_quan
-    return xep[:so_ket_qua]
+
+    result: list[str] = []
+    seen_plain: set[str] = set()
+    for kw in phrases + singles:
+        plain = strip_accents(kw)
+        if plain in seen_plain:            # "cafe" vs "café"
+            continue
+        seen_plain.add(plain)
+        result.append(kw)
+        if len(result) >= max_k:
+            break
+    return result
+
+
+# pipeline.py import tên này
+def extract_keywords_general(text: str, max_k: int = 5) -> list[str]:
+    return extract_keywords(text, max_k=max_k)
+
+
+def read_raw_txt(raw_path: str = "raw.txt", target_rows: int = 30) -> list[str]:
+    p = Path(raw_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Không tìm thấy file: {p.resolve()}")
+
+    lines = p.read_text(encoding="utf-8").splitlines()
+    if lines and lines[0].strip().lower() in {"kết quả", "ket qua", "result"}:
+        lines = lines[1:]
+
+    rows = [line.rstrip("\r\n") for line in lines[:target_rows]]
+    while len(rows) < target_rows:
+        rows.append("")
+    return rows
+
+
+def run_from_raw_txt(
+    raw_path: str = "raw.txt",
+    csv_out: str = "ket_qua_30_dong.csv",
+    json_out: str = "ket_qua_30_dong.json",
+    max_k: int = 5,
+) -> list[dict]:
+    rows_30 = read_raw_txt(raw_path=raw_path, target_rows=30)
+
+    records: list[dict] = []
+    for idx, raw_text in enumerate(rows_30, start=1):
+        kws = extract_keywords(raw_text, max_k=max_k)
+        records.append({
+            "stt": idx,
+            "noi_dung_raw": raw_text,
+            "tu_khoa_co_nghia": ", ".join(kws),
+            "danh_sach_tu_khoa": kws,
+        })
+
+    with Path(csv_out).open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["stt", "noi_dung_raw", "tu_khoa_co_nghia"]
+        )
+        writer.writeheader()
+        for r in records:
+            writer.writerow({
+                "stt": r["stt"],
+                "noi_dung_raw": r["noi_dung_raw"],
+                "tu_khoa_co_nghia": r["tu_khoa_co_nghia"],
+            })
+
+    with Path(json_out).open("w", encoding="utf-8") as f:
+        json.dump(records, f, ensure_ascii=False, indent=2)
+
+    return records
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        test_kw = sys.argv[1:]
+    base_dir = Path(__file__).resolve().parent
+    raw_file = base_dir / "raw.txt"
+    if raw_file.exists():
+        results = run_from_raw_txt(
+            raw_path=str(raw_file),
+            csv_out=str(base_dir / "ket_qua_30_dong.csv"),
+            json_out=str(base_dir / "ket_qua_30_dong.json"),
+            max_k=5,
+        )
+        for r in results:
+            print(f"Hàng {r['stt']:02d}: {r['tu_khoa_co_nghia']}")
     else:
-        raw = input("Nhập từ khóa (cách nhau bởi dấu phẩy nếu nhiều từ): ")
-        test_kw = [x.strip() for x in raw.split(",") if x.strip()]
-
-    output = search(test_kw, so_ket_qua=3)
-    with open("tim_kiem.json", "w", encoding="utf-8") as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
-
-    print(f"Đã lưu {len(output)} kết quả vào tim_kiem.json")
+        print(extract_keywords("IV SP CẮT Goi TÓC Ga NAM THANHTAI BARBER SHOP"))
+        print(extract_keywords("Chùa Thiên Mụ Huế cố đô Việt Nam xzq 0909123456"))
