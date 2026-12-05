@@ -1,18 +1,19 @@
 import csv
 import json
 import re
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 
 DEFAULT_STOPWORDS = {
-    "shop", "và", "của", "là", "các", "cho", "với", "tại", "ở", "đến", "để",
-    "từ", "những", "một", "có", "được", "hay", "hoặc", "nhưng", "khi", "về",
-    "theo", "này", "đó", "kia", "chuyên", "nhận", "làm", "loại", "các loại",
-    "quý khách", "kính chào", "hotline", "đt", "dt", "sdt", "sđt", "đc", "dc",
-    "address", "add", "web", "website", "www", "http", "https", "com", "comn",
-    "vn", "the", "best", "for", "all", "your", "in", "on", "to", "a", "an",
-    "and", "or", "of", "by", "call", "ngày", "ngay", "tháng", "năm",
-    "chi nhánh", "nhánh", "đại dịch", "quyết thắng", "tặng", "khai",
+    "và", "của", "là", "các", "cho", "với", "tại", "ở", "đến", "để", "từ",
+    "những", "một", "có", "được", "hay", "hoặc", "nhưng", "khi", "về", "theo",
+    "này", "đó", "kia", "chuyên", "nhận", "làm", "loại", "các loại",
+    "quý khách", "kính chào", "hotline", "đt", "dt", "sdt", "sđt",
+    "đc", "dc", "address", "add", "web", "website", "www", "http", "https",
+    "com", "vn", "the", "best", "for", "all", "your", "in", "on", "to",
+    "a", "an", "and", "or", "of", "by", "call",
 }
 
 
@@ -30,161 +31,85 @@ def load_stopwords(filepath: str = "stopwords.txt") -> set[str]:
 
 STOPWORDS = load_stopwords()
 
-# Nhóm 1: Cụm từ / từ khóa chung mang nghĩa (ưu tiên xếp đầu)
-GENERIC_MEANINGFUL_PHRASES = [
-    ("cắt tóc", ["cắt", "tóc"]),
-    ("gội đầu", ["gội"]),
-    ("barber", ["barber"]),
-    ("nha khoa", ["nha", "khoa"]),
-    ("răng xinh", ["răng", "xinh"]),
-    ("trả góp", ["trả", "góp"]),
-    ("quảng cáo", ["quảng", "cáo"]),
-    ("màu sắc", ["màu", "sắc"]),
-    ("color", ["color"]),
-    ("bánh mì", ["bánh", "mì"]),
-    ("bánh kem", ["bánh", "kem"]),
-    ("bún bò", ["bún", "bò"]),
-    ("gà rán", ["gà", "rán"]),
-    ("street food", ["street", "food"]),
-    ("thời trang nam", ["thời", "trang", "nam"]),
-    ("nước trái cây", ["nước", "trái", "cây"]),
-    ("delivery", ["delivery"]),
-    ("cafe", ["cafe", "café"]),
-    ("coffee", ["coffee"]),
-    ("trà", ["trà"]),
-    ("nhà thuốc", ["nhà", "thuốc"]),
-    ("phòng khám", ["phòng", "khám"]),
-    ("express", ["express"]),
-    ("shipments", ["shipments"]),
-    ("laser", ["laser"]),
-    ("smile", ["smile"]),
-    ("love", ["love"]),
-    ("bright", ["bright"]),
-]
 
-# Nhóm 2: Tên riêng / thương hiệu / địa danh (xếp sau nhóm chung mang nghĩa)
-PROPER_OR_SPECIFIC_PHRASES = [
-    ("thanh tài", ["thanh", "tài"]),
-    ("chí barber", ["chí"]),
-    ("leo coffee", ["leo"]),
-    ("tiệm trà tháng tư", ["tháng", "tư"]),
-    ("chapayom", ["chapayom"]),
-    ("apple", ["apple"]),
-    ("samsung", ["samsung"]),
-    ("khang hưng", ["khang", "hưng"]),
-    ("đức vinh", ["đức", "vinh"]),
-    ("almacén", ["almacén"]),
-    ("aquino", ["aquino"]),
-    ("huế", ["huế"]),
-    ("cố đô", ["cố", "đô"]),
-    ("sài gòn", ["sài", "gòn"]),
-    ("việt nam", ["việt", "nam"]),
-    ("lạc quan", ["lạc", "quan"]),
-]
+def is_clean_word(word: str) -> bool:
+    w = word.strip().lower()
+    if not w or w in STOPWORDS or len(w) < 2:
+        return False
+    if w.isdigit() or re.search(r"\d", w):
+        return False
 
-GENERIC_FALLBACK_WORDS = {
-    "cắt", "tóc", "gội", "barber", "nha", "khoa", "răng", "trả", "góp",
-    "quảng", "cáo", "màu", "sắc", "color", "bánh", "mì", "kem", "bún", "bò",
-    "gà", "rán", "food", "thời", "trang", "nam", "nước", "trái", "cây",
-    "delivery", "cafe", "café", "coffee", "trà", "thuốc", "khám", "express",
-    "shipments", "laser", "smile", "love", "bright", "đẹp", "led",
-}
+    ascii_w = unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode("ascii")
+    if len(ascii_w) > 12:
+        return False
 
-PROPER_FALLBACK_WORDS = {
-    "thanh", "tài", "leo", "chapayom", "apple", "samsung", "khang", "hưng",
-    "đức", "vinh", "almacén", "aquino", "huế", "đô", "sài", "gòn", "việt",
-    "lạc", "quan", "bích", "vân", "bình", "dương", "hoàng", "hải", "tô", "hiệu",
-}
+    if ascii_w.isalpha() and len(ascii_w) >= 3:
+        if not any(c in "aeiouy" for c in ascii_w):
+            return False
+        if re.search(r"[^aeiouy]{4,}", ascii_w):
+            return False
+        if re.search(r"[aeiouy]{3,}", ascii_w):
+            return False
+
+    return True
 
 
-def normalize_ocr_text(text: str) -> str:
-    s = text.lower()
-    replacements = [
-        ("goi", "gội"),
-        ("niênh", "nên"),
-        ("bảnh", "bánh"),
-        ("nuoc", "nước"),
-        ("sai gon", "sài gòn"),
-        ("sàl", "sài"),
-        ("gòn", "gòn"),
-        ("hue", "huế"),
-        ("cố dô", "cố đô"),
-        ("thờz", "thời"),
-        ("aquinovn", "aquino"),
-        ("delyvery", "delivery"),
-        ("chapayon", "chapayom"),
-        ("chppanon", "chapayom"),
-        ("mauegsac", "màu sắc"),
-        ("duc vinh", "đức vinh"),
-        ("hoang hai", "hoàng hải"),
-        ("khang hung", "khang hưng"),
-        ("bích van", "bích vân"),
-        ("binh dương", "bình dương"),
-    ]
-    for old, new in replacements:
-        s = s.replace(old, new)
-    return s
-
-
-def extract_keywords(text: str, max_k: int = 5) -> list[str]:
+def extract_keywords_general(text: str, max_k: int = 5) -> list[str]:
     if not text or not isinstance(text, str):
         return []
 
-    low = normalize_ocr_text(text)
-    tokens = [
-        t
-        for t in re.findall(
-            r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốệổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+",
-            low,
+    s = text.lower().strip()
+    if not s:
+        return []
+
+    s = re.sub(r"https?://\S+|www\.\S+|\S+@\S+", " ", s)
+    s = re.sub(r"\b\d[\d\.\-\s]{4,}\d\b", " ", s)
+    tokens = re.findall(
+        r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốệổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+",
+        s,
+    )
+
+    valid_tokens = [t for t in tokens if is_clean_word(t)]
+    if not valid_tokens:
+        return []
+
+    # Tạo cụm 2 từ liền kề nếu cả 2 từ đều sạch và cụm không nằm trong stopwords
+    bigrams = []
+    for i in range(len(valid_tokens) - 1):
+        bg = f"{valid_tokens[i]} {valid_tokens[i + 1]}"
+        if bg not in STOPWORDS:
+            bigrams.append(bg)
+
+    bg_counts = Counter(bigrams)
+    word_counts = Counter(valid_tokens)
+
+    # Ưu tiên cụm 2 từ xuất hiện >= 2 lần, sau đó tới từ đơn tần suất cao / độ dài vừa phải
+    ranked_bigrams = [bg for bg, cnt in bg_counts.most_common() if cnt >= 2]
+    ranked_words = [
+        w for w, _ in sorted(
+            word_counts.items(),
+            key=lambda x: (-x[1], -len(x[0])),
         )
-        if t not in STOPWORDS
     ]
-    token_set = set(tokens)
 
-    generic_found: list[str] = []
-    proper_found: list[str] = []
+    result: list[str] = []
+    for item in ranked_bigrams + ranked_words:
+        if item not in result:
+            result.append(item)
+        if len(result) >= max_k:
+            break
 
-    for phrase, parts in GENERIC_MEANINGFUL_PHRASES:
-        if phrase not in STOPWORDS and all(p in token_set for p in parts):
-            if phrase not in generic_found:
-                generic_found.append(phrase)
-
-    for phrase, parts in PROPER_OR_SPECIFIC_PHRASES:
-        if phrase not in STOPWORDS and all(p in token_set for p in parts):
-            if phrase not in proper_found and phrase not in generic_found:
-                proper_found.append(phrase)
-
-    combined = generic_found + proper_found
-
-    if len(combined) < max_k:
-        for tok in tokens:
-            if (
-                tok in GENERIC_FALLBACK_WORDS
-                and tok not in STOPWORDS
-                and tok not in combined
-                and not any(tok in p.split() for p in combined)
-            ):
-                combined.append(tok)
-            if len(combined) >= max_k:
-                break
-
-    if len(combined) < max_k:
-        for tok in tokens:
-            if (
-                tok in PROPER_FALLBACK_WORDS
-                and tok not in STOPWORDS
-                and tok not in combined
-                and not any(tok in p.split() for p in combined)
-            ):
-                combined.append(tok)
-            if len(combined) >= max_k:
-                break
-
-    return combined[:max_k]
+    return result[:max_k]
 
 
-def read_raw_txt(raw_path: str = "raw.txt", target_rows: int = 30) -> list[str]:
-    p = Path(raw_path)
+def run_on_txt(
+    input_path: str = "raw.txt",
+    csv_out: str = "ket_qua_30_dong.csv",
+    json_out: str = "ket_qua_30_dong.json",
+    target_rows: int = 30,
+    max_k: int = 5,
+) -> list[dict]:
+    p = Path(input_path)
     if not p.exists():
         raise FileNotFoundError(f"Không tìm thấy file: {p.resolve()}")
 
@@ -195,20 +120,10 @@ def read_raw_txt(raw_path: str = "raw.txt", target_rows: int = 30) -> list[str]:
     rows = [line.rstrip("\r\n") for line in lines[:target_rows]]
     while len(rows) < target_rows:
         rows.append("")
-    return rows
 
-
-def run_from_raw_txt(
-    raw_path: str = "raw.txt",
-    csv_out: str = "ket_qua_30_dong.csv",
-    json_out: str = "ket_qua_30_dong.json",
-    max_k: int = 5,
-) -> list[dict]:
-    rows_30 = read_raw_txt(raw_path=raw_path, target_rows=30)
-
-    records: list[dict] = []
-    for idx, raw_text in enumerate(rows_30, start=1):
-        kws = extract_keywords(raw_text, max_k=max_k)
+    records = []
+    for idx, raw_text in enumerate(rows, start=1):
+        kws = extract_keywords_general(raw_text, max_k=max_k)
         records.append({
             "stt": idx,
             "noi_dung_raw": raw_text,
@@ -235,16 +150,6 @@ def run_from_raw_txt(
 
 
 if __name__ == "__main__":
-    base_dir = Path(__file__).resolve().parent
-    raw_file = base_dir / "raw.txt"
-    if raw_file.exists():
-        results = run_from_raw_txt(
-            raw_path=str(raw_file),
-            csv_out=str(base_dir / "ket_qua_30_dong.csv"),
-            json_out=str(base_dir / "ket_qua_30_dong.json"),
-            max_k=5,
-        )
-        for r in results:
-            print(f"Hàng {r['stt']:02d}: {r['tu_khoa_co_nghia']}")
-    else:
-        print(extract_keywords("IV SP CẮT Goi TÓC Ga NAM THANHTAI BARBER SHOP"))
+    results = run_on_txt("raw.txt", target_rows=30, max_k=5)
+    for r in results:
+        print(f"Hàng {r['stt']:02d}: {r['tu_khoa_co_nghia']}")
