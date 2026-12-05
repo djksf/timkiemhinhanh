@@ -109,7 +109,7 @@ def _do_lien_quan(item: dict, kws: list[str]) -> float:
     return diem
 
 
-def search(keywords, so_ket_qua: int = 3) -> list:
+def search_wiki(keywords, so_ket_qua: int = 3) -> list:
     """
     Tìm Wikipedia (vi trước, en sau) bằng nhiều biến thể truy vấn,
     gộp kết quả, loại trùng, rồi xếp theo độ liên quan với từ khóa.
@@ -158,6 +158,69 @@ def search(keywords, so_ket_qua: int = 3) -> list:
     if len(co_lien_quan) >= so_ket_qua:
         xep = co_lien_quan
     return xep[:so_ket_qua]
+
+
+# ---------------------------------------------------------------
+# Tìm kiếm web chung (DuckDuckGo) - không cần API key
+#   pip install ddgs
+# ---------------------------------------------------------------
+NGUON = "web"  # "web" = DuckDuckGo (dự phòng Wikipedia) | "wiki" = chỉ Wikipedia
+
+
+def _ddg_text(truy_van: str, limit: int) -> list:
+    try:
+        from ddgs import DDGS
+    except ImportError:
+        from duckduckgo_search import DDGS  # tên thư viện cũ
+    with DDGS() as d:
+        return list(d.text(truy_van, region="vn-vi", max_results=limit))
+
+
+def search_web(keywords, so_ket_qua: int = 3) -> list:
+    if isinstance(keywords, str):
+        kws = [keywords.strip()] if keywords.strip() else []
+    else:
+        kws = [str(k).strip() for k in (keywords or []) if str(k).strip()]
+    if not kws:
+        return []
+
+    truy_van = [" ".join(kws)]
+    if len(kws) > 2:
+        truy_van.append(" ".join(kws[:2]))
+
+    gop, loi, ok = {}, [], 0
+    for q in truy_van:
+        try:
+            for r in _ddg_text(q, so_ket_qua * 2):
+                url = r.get("href", "")
+                if url and url not in gop:
+                    gop[url] = {
+                        "title": r.get("title", ""),
+                        "snippet": r.get("body", ""),
+                        "url": url,
+                    }
+            ok += 1
+        except Exception as e:
+            loi.append(f"{type(e).__name__}: {e}")
+        if len(gop) >= so_ket_qua:
+            break
+
+    if not gop and loi and ok == 0:
+        raise RuntimeError("Không gọi được DuckDuckGo. " + loi[0])
+    return list(gop.values())[:so_ket_qua]
+
+
+def search(keywords, so_ket_qua: int = 3) -> list:
+    """Web chung trước; nếu lỗi hoặc rỗng thì dự phòng Wikipedia."""
+    if NGUON == "wiki":
+        return search_wiki(keywords, so_ket_qua)
+    try:
+        kq = search_web(keywords, so_ket_qua)
+        if kq:
+            return kq
+    except Exception:
+        pass
+    return search_wiki(keywords, so_ket_qua)
 
 
 if __name__ == "__main__":
