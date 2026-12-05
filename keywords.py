@@ -35,12 +35,12 @@ def load_stopwords(filepath: str = "stopwords.txt") -> set[str]:
 STOPWORDS = load_stopwords()
 MULTIWORD_STOP = [tuple(w.split()) for w in STOPWORDS if " " in w]
 
-# Âm tiết tiếng Việt hợp lệ (đã bỏ dấu): phụ âm đầu + nguyên âm + phụ âm cuối
+
 SYLLABLE_RE = re.compile(
     r"^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?[aeiouy]+(ng|nh|ch|c|m|n|p|t)?$"
 )
 
-# Cụm từ mang nghĩa (chỉ dùng để THƯỞNG ĐIỂM / ghép cụm, không còn là điều kiện bắt buộc)
+
 KNOWN_PHRASES = [
     ("cắt tóc", ["cắt", "tóc"]), ("gội đầu", ["gội"]), ("nha khoa", ["nha", "khoa"]),
     ("trả góp", ["trả", "góp"]), ("quảng cáo", ["quảng", "cáo"]),
@@ -56,7 +56,6 @@ KNOWN_PHRASES = [
     ("lạc quan", ["lạc", "quan"]),
 ]
 
-# Từ chung chung (ít giá trị khi tìm Wikipedia) -> bị trừ điểm nhẹ
 GENERIC_WORDS = {
     "cắt", "tóc", "gội", "nha", "khoa", "răng", "trả", "góp", "quảng", "cáo",
     "màu", "sắc", "bánh", "mì", "kem", "bún", "bò", "gà", "rán", "food",
@@ -67,7 +66,7 @@ GENERIC_WORDS = {
 }
 
 VOWELS = set("aeiouy")
-MIN_SCORE = 1.0   # dưới ngưỡng này coi là rác OCR, thà ít từ khóa còn hơn từ khóa sai
+MIN_SCORE = 1.0   
 
 OCR_FIXES = [
     ("goi", "gội"), ("niênh", "nên"), ("bảnh", "bánh"), ("nuoc", "nước"),
@@ -88,9 +87,9 @@ def strip_accents(s: str) -> str:
 
 def normalize_ocr_text(text: str) -> str:
     s = unicodedata.normalize("NFC", text).lower()
-    # OCR hay nhầm chữ O thành số 0 giữa các chữ cái ("G0I" -> "goi")
+    
     s = re.sub(r"(?<=[^\W\d_])0(?=[^\W\d_])", "o", s)
-    # Sửa lỗi OCR theo TỪ NGUYÊN VẸN, tránh thay nhầm giữa chữ (vd "goi" trong "goiy")
+   
     for old, new in OCR_FIXES:
         s = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", new, s)
     return s
@@ -113,7 +112,7 @@ def tokenize(text: str) -> list[str]:
     low = normalize_ocr_text(text)
     raw = re.findall(r"[^\W\d_]+", low, flags=re.UNICODE)
 
-    # bỏ các cụm stopword nhiều từ (vd "quyết thắng", "đại dịch")
+   
     out, i = [], 0
     while i < len(raw):
         for ph in MULTIWORD_STOP:
@@ -137,7 +136,7 @@ def _shape(w: str) -> str:
 
 
 def _case_shapes(text: str) -> tuple[dict[str, str], str | None]:
-    """Kiểu chữ (HOA/Hoa/thường) của từng từ và kiểu chiếm đa số trong văn bản."""
+ 
     words = re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", text))
     shapes: dict[str, str] = {}
     for w in words:
@@ -157,20 +156,20 @@ def _score_tokens(tokens, shapes=None, dominant=None) -> dict[str, float]:
     n = max(len(tokens), 1)
     scores = {}
     for t, c in freq.items():
-        s = min(len(t), 8) * 0.5          # từ dài thường mang nghĩa hơn
-        s += (c - 1) * 1.0                 # lặp lại nhiều lần -> quan trọng
-        s += (1 - first_pos[t] / n) * 1.0  # xuất hiện sớm (thường là tên/biển hiệu)
+        s = min(len(t), 8) * 0.5     
+        s += (c - 1) * 1.0                
+        s += (1 - first_pos[t] / n) * 1.0 
         if len(t) == 2:
             s -= 1.5
         if t in GENERIC_WORDS:
-            s -= 1.0                       # từ chung chung ít phân biệt được thực thể
+            s -= 1.0                     
         if any(ord(ch) > 127 for ch in t):
-            s += 0.3                       # có dấu -> nhiều khả năng OCR đúng
+            s += 0.3                      
         if SYLLABLE_RE.match(strip_accents(t)):
-            s += 1.5                       # giống âm tiết tiếng Việt hợp lệ
+            s += 1.5                   
         elif len(t) >= 6 and not any(ord(ch) > 127 for ch in t):
-            s -= 1.0                       # dài, không dấu, không giống từ -> nghi rác OCR
-        # OCR rác thường lệch kiểu chữ so với phần còn lại (vd "Uolovc" giữa chữ IN HOA)
+            s -= 1.0                      
+      
         if shapes and dominant and shapes.get(t) not in (None, dominant):
             s -= 3.0
         scores[t] = s
@@ -186,7 +185,7 @@ def extract_keywords(text: str, max_k: int = 5) -> list[str]:
         return []
     token_set = set(tokens)
 
-    # 1) Cụm từ đã biết (cụm xuất hiện đủ các phần trong văn bản)
+ 
     phrases = []
     for phrase, parts in KNOWN_PHRASES:
         if phrase not in STOPWORDS and all(p in token_set for p in parts):
@@ -194,7 +193,7 @@ def extract_keywords(text: str, max_k: int = 5) -> list[str]:
 
     used = {w for p in phrases for w in p.split()}
 
-    # 2) Các từ đơn còn lại, xếp theo điểm
+
     shapes, dominant = _case_shapes(text)
     scores = _score_tokens(tokens, shapes, dominant)
     singles = sorted(
@@ -215,7 +214,7 @@ def extract_keywords(text: str, max_k: int = 5) -> list[str]:
     return result
 
 
-# pipeline.py import tên này
+
 def extract_keywords_general(text: str, max_k: int = 5) -> list[str]:
     return extract_keywords(text, max_k=max_k)
 
