@@ -1,16 +1,3 @@
-"""
-pipeline.py - Noi 3 buoc: anh -> OCR -> rut tu khoa -> tim kiem.
-
-Cach chay (dat file nay cung thu muc voi ocr.py, keywords.py, search.py):
-    python pipeline.py anh_test/anh01.jpg     # chay 1 anh, in ket qua ra man hinh
-    python pipeline.py anh_test               # chay ca thu muc, luu vao ket_qua/
-    python pipeline.py                        # mac dinh: chay thu muc anh_test
-
-Yeu cau 3 ham (moi nguoi viet 1 ham):
-    ocr.py       : run_ocr(image_path)        -> str
-    keywords.py  : extract_keywords(text)     -> list[str]  (3-5 tu)
-    search.py    : search(keywords)           -> list[dict] (moi dict co title, snippet, url)
-"""
 
 import csv
 import json
