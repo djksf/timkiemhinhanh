@@ -76,7 +76,7 @@ OCR_FIXES = [
     ("chapayon", "chapayom"), ("chppanon", "chapayom"), ("mauegsac", "màu sắc"),
     ("duc vinh", "đức vinh"), ("hoang hai", "hoàng hải"),
     ("khang hung", "khang hưng"), ("bích van", "bích vân"),
-    ("binh dương", "bình dương"), ("thanhtai", "thanh tài"),
+    ("binh dương", "bình dương"), ("thanhtai", "thanh tài"), ("thanhtài", "thanh tài"),
 ]
 
 
@@ -88,6 +88,8 @@ def strip_accents(s: str) -> str:
 
 def normalize_ocr_text(text: str) -> str:
     s = unicodedata.normalize("NFC", text).lower()
+    # OCR hay nhầm chữ O thành số 0 giữa các chữ cái ("G0I" -> "goi")
+    s = re.sub(r"(?<=[^\W\d_])0(?=[^\W\d_])", "o", s)
     # Sửa lỗi OCR theo TỪ NGUYÊN VẸN, tránh thay nhầm giữa chữ (vd "goi" trong "goiy")
     for old, new in OCR_FIXES:
         s = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", new, s)
