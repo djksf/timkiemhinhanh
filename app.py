@@ -1,11 +1,4 @@
-"""
-app.py - Giao dien cho cong cu: anh -> OCR -> tu khoa -> ket qua tim kiem.
 
-Chay (tu thu muc goc nhom_X):
-    python -m streamlit run ma_nguon/app.py
-
-Can pipeline.py (da import san run_ocr, extract_keywords, search) cung thu muc.
-"""
 
 import html
 import io
