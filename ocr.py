@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Union
 import easyocr
 
-# Khởi tạo Reader một lần duy nhất cho tiếng Việt ('vi') và tiếng Anh ('en')
+
 _reader = None
 
 
@@ -11,7 +11,7 @@ def _get_reader():
   if _reader is None:
     import easyocr
 
-    _reader = easyocr.Reader(["vi", "en"], gpu=True)  # chỉnh tham số cho khớp file của bạn
+    _reader = easyocr.Reader(["vi", "en"], gpu=True)  
   return _reader
 
 def run_ocr(image_path: Union[str, Path], detail: int = 0) -> str:
@@ -41,5 +41,5 @@ def run_ocr(image_path: Union[str, Path], detail: int = 0) -> str:
 
 
 if __name__ == "__main__":
-  test_img = "2.jpg"  # Đổi thành tên ảnh bạn đã upload lên Colab
+  test_img = "2.jpg"  
   print("Kết quả OCR:", run_ocr(test_img))
