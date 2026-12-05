@@ -1,16 +1,10 @@
 import json
-import re
 import sys
 import requests
 
 HEADERS = {
     "User-Agent": "StudentProjectWikiSearch/1.0 (contact: student@example.com)"
 }
-
-VIETNAMESE_CHARS = re.compile(
-    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
-    re.IGNORECASE,
-)
 
 
 def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
@@ -36,7 +30,6 @@ def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
             .replace('<span class="searchmatch">', "")
             .replace("</span>", "")
         )
-        # Đúng 3 key quy ước của nhóm: title, snippet, url
         danh_sach.append({
             "title": item.get("title", ""),
             "snippet": doan_trich,
@@ -45,22 +38,31 @@ def _goi_api_wiki(truy_van: str, ngon_ngu: str, limit: int) -> list:
     return danh_sach
 
 
-def _tim_theo_chuoi(truy_van: str, so_ket_qua: int = 3) -> list:
-    thu_tu_ngon_ngu = ["vi", "en"] if VIETNAMESE_CHARS.search(truy_van) else ["en", "vi"]
-    ket_qua = []
-    for lang in thu_tu_ngon_ngu:
-        can_them = so_ket_qua - len(ket_qua)
-        if can_them <= 0:
-            break
-        ket_qua.extend(_goi_api_wiki(truy_van, lang, can_them))
+def _tim_vi_truoc_en_sau(truy_van: str, so_ket_qua: int = 3) -> list:
+    """Thử vi.wikipedia trước; nếu rỗng thì sang en.wikipedia."""
+    ket_qua = _goi_api_wiki(truy_van, "vi", so_ket_qua)
+    if not ket_qua:
+        ket_qua = _goi_api_wiki(truy_van, "en", so_ket_qua)
     return ket_qua
+
+
+def _gop_khong_trung(danh_sach_goc: list, danh_sach_moi: list, gioi_han: int) -> list:
+    """Bổ sung kết quả mới mà không bị trùng URL đã có."""
+    da_co = {item["url"] for item in danh_sach_goc}
+    for item in danh_sach_moi:
+        if len(danh_sach_goc) >= gioi_han:
+            break
+        if item["url"] not in da_co:
+            danh_sach_goc.append(item)
+            da_co.add(item["url"])
+    return danh_sach_goc
 
 
 def search(keywords, so_ket_qua: int = 3) -> list:
     """
-    Hàm chuẩn cho pipeline.py gọi:
-    - Nhận `keywords`: list các từ khóa (vd: ["trà sữa", "phúc long"]) hoặc str.
-    - Trả về danh sách tối đa 3 dict, mỗi dict gồm: {"title", "snippet", "url"}.
+    Chiến lược truy vấn 2 tầng:
+    1. Thử truy vấn đầy đủ (vi.wikipedia trước, rỗng thì sang en.wikipedia).
+    2. Nếu chưa đủ 3 kết quả và có nhiều hơn 2 từ khóa -> thử lại với 2 từ đầu tiên để bù cho đủ.
     - Trả về [] khi rỗng hoặc gặp lỗi.
     """
     if not keywords:
@@ -77,13 +79,15 @@ def search(keywords, so_ket_qua: int = 3) -> list:
         return []
 
     try:
-        # Ưu tiên tìm theo tổ hợp các từ khóa rút trích được
-        truy_van_gop = " ".join(danh_sach_kw)
-        ket_qua = _tim_theo_chuoi(truy_van_gop, so_ket_qua=so_ket_qua)
+        # Bước 1: Thử truy vấn đầy đủ trước
+        truy_van_day_du = " ".join(danh_sach_kw)
+        ket_qua = _tim_vi_truoc_en_sau(truy_van_day_du, so_ket_qua=so_ket_qua)
 
-        # Fallback: nếu ghép nhiều từ khóa quá dài không ra bài nào, thử tìm riêng từ khóa đầu tiên
-        if not ket_qua and len(danh_sach_kw) > 1:
-            ket_qua = _tim_theo_chuoi(danh_sach_kw[0], so_ket_qua=so_ket_qua)
+        # Bước 2: Nếu ít hơn 3 kết quả -> thử lại bằng truy vấn ngắn hơn (2 từ đầu)
+        if len(ket_qua) < so_ket_qua and len(danh_sach_kw) > 2:
+            truy_van_ngan = " ".join(danh_sach_kw[:2])
+            ket_qua_bo_sung = _tim_vi_truoc_en_sau(truy_van_ngan, so_ket_qua=so_ket_qua)
+            ket_qua = _gop_khong_trung(ket_qua, ket_qua_bo_sung, so_ket_qua)
 
         return ket_qua[:so_ket_qua]
 
