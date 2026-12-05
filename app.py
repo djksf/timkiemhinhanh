@@ -94,9 +94,13 @@ def stage(name, seconds, error, count, unit, skipped=False):
 
 @st.cache_data(show_spinner=False, max_entries=20)
 def process(file_bytes, suffix):
-    """Chay lan luot 3 buoc cua pipeline, do thoi gian tung buoc."""
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(file_bytes)
+
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+    im.thumbnail((1280, 1280))
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+        im.save(tmp, format="JPEG", quality=92)
         path = tmp.name
     try:
         text, t_ocr, e_ocr = timed(pipeline.run_ocr, path)
