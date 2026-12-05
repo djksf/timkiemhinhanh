@@ -173,7 +173,11 @@ def _ddg_text(truy_van: str, limit: int) -> list:
     except ImportError:
         from duckduckgo_search import DDGS  # tên thư viện cũ
     with DDGS() as d:
-        return list(d.text(truy_van, region="vn-vi", max_results=limit))
+        try:  # engine DuckDuckGo thuần, tránh "auto" trộn nhiều nguồn dễ ra kết quả rác
+            return list(d.text(truy_van, region="vn-vi", max_results=limit,
+                               backend="duckduckgo"))
+        except Exception:
+            return list(d.text(truy_van, region="vn-vi", max_results=limit))
 
 
 def search_web(keywords, so_ket_qua: int = 3) -> list:
@@ -191,14 +195,16 @@ def search_web(keywords, so_ket_qua: int = 3) -> list:
     gop, loi, ok = {}, [], 0
     for q in truy_van:
         try:
-            for r in _ddg_text(q, so_ket_qua * 2):
+            for r in _ddg_text(q, so_ket_qua * 3):
                 url = r.get("href", "")
-                if url and url not in gop:
-                    gop[url] = {
-                        "title": r.get("title", ""),
-                        "snippet": r.get("body", ""),
-                        "url": url,
-                    }
+                item = {
+                    "title": r.get("title", ""),
+                    "snippet": r.get("body", ""),
+                    "url": url,
+                }
+                # bỏ kết quả không chứa bất kỳ từ khóa nào (vd "Time in United Kingdom")
+                if url and url not in gop and _do_lien_quan(item, kws) >= 1:
+                    gop[url] = item
             ok += 1
         except Exception as e:
             loi.append(f"{type(e).__name__}: {e}")
